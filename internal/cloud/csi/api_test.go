@@ -15,3 +15,10 @@ func TestUnauthorizedIsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSpendLimitIsNotAnInternalError(t *testing.T) {
+	err := APIStatus(&apiclient.Error{Service: "Block Storage", Status: 403, Code: "spend_limit_reached", Message: "Spend limit reached."}, nil)
+	if status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "Spend limit reached." {
+		t.Fatal(err)
+	}
+}

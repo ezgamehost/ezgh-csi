@@ -1,7 +1,7 @@
 // Package ccm is the ezgh provider for k8s.io/cloud-provider's cloud controller manager. It
-// implements InstancesV2 only: the cloud-node controller initializes each Node from its instance
-// (providerID, type, region, addresses) and the cloud-node-lifecycle controller deletes a Node
-// once its instance is gone. Everything is read live as the cluster's Bot; nothing is cached.
+// implements InstancesV2. Compute Nodes follow their instance, read live as the
+// cluster's Bot. Sandbox Nodes use k8sagent's protected reservation and stay
+// under its lifecycle management.
 package ccm
 
 import (

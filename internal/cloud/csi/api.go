@@ -49,6 +49,9 @@ func Owned(cfg config.Config, tags map[string]string) bool {
 // maps a 409's error code to its gRPC code.
 func APIStatus(err error, conflicts map[string]codes.Code) error {
 	_, msg := events.Describe(err)
+	if _, ok := ezghclient.AsSpendLimit(err); ok {
+		return status.Error(codes.PermissionDenied, msg)
+	}
 	if _, ok := ezghclient.AsPermission(err); ok {
 		return status.Error(codes.PermissionDenied, msg)
 	}

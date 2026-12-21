@@ -1,7 +1,7 @@
 # Code copied from other ezgamehost repositories, refreshed by scripts/sync-copies.sh <repository>.
 # <repository> <commit> <path, the same there and here>
-ezgh-cloud-controller 6dd537cc52044b10fc2c36516a7f0cba81b0784b internal/ezghclient
-ezgh-cloud-controller 6dd537cc52044b10fc2c36516a7f0cba81b0784b internal/cloud/ccm
-ezgh-cloud-controller 6dd537cc52044b10fc2c36516a7f0cba81b0784b internal/cloud/config
-ezgh-cloud-controller 6dd537cc52044b10fc2c36516a7f0cba81b0784b internal/cloud/events
-ezgh-cloud-controller 6dd537cc52044b10fc2c36516a7f0cba81b0784b internal/cloud/run
+ezgh-cloud-controller 39b6ef6039ed2e1f0a56c9ce09d727406607ff70 internal/ezghclient
+ezgh-cloud-controller 39b6ef6039ed2e1f0a56c9ce09d727406607ff70 internal/cloud/ccm
+ezgh-cloud-controller 39b6ef6039ed2e1f0a56c9ce09d727406607ff70 internal/cloud/config
+ezgh-cloud-controller 39b6ef6039ed2e1f0a56c9ce09d727406607ff70 internal/cloud/events
+ezgh-cloud-controller 39b6ef6039ed2e1f0a56c9ce09d727406607ff70 internal/cloud/run

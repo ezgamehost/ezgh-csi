@@ -16,8 +16,9 @@ import (
 	"github.com/ezgamehost/ezgh-csi/internal/ezghclient/computeapi"
 )
 
-// MaxVolumesLabel is how many Block Storage volumes the node's CSI plugin may attach: the
-// instance type's limit less the root volume.
+// MaxVolumesLabel is how many Block Storage volumes the node's CSI plugin
+// may attach. A Compute instance uses one slot for its root volume. A
+// qualified Sandbox worker supports one persistent volume.
 const MaxVolumesLabel = "blockstore.csi.ezghcloud.com/max-volumes"
 
 const clusterTag = "ezgh:kubernetes-cluster"
@@ -28,11 +29,13 @@ var ErrNotThisCluster = errors.New("not a node of this cluster")
 // InstanceID is node's instance (ins_…): from its providerID ezgh://<region>/ins_…, else from its
 // name ins-…. Anything else is an error, never a guess.
 func InstanceID(node *corev1.Node) (string, error) {
+	if HasSandboxMarker(node) {
+		return "", fmt.Errorf("node %s: a Sandbox reservation cannot identify a Compute instance", node.Name)
+	}
 	if p := node.Spec.ProviderID; p != "" {
 		rest, ok := strings.CutPrefix(p, "ezgh://")
 		_, id, ok2 := strings.Cut(rest, "/")
-		suffix, ok3 := strings.CutPrefix(id, "ins_")
-		if !ok || !ok2 || !ok3 || !validSuffix(suffix) {
+		if !ok || !ok2 || !IsInstanceID(id) {
 			return "", fmt.Errorf("node %s: providerID %q isn't ezgh://<region>/ins_…", node.Name, p)
 		}
 		return id, nil
@@ -42,6 +45,12 @@ func InstanceID(node *corev1.Node) (string, error) {
 		return "", fmt.Errorf("node %s isn't named after an EZGH instance (ins-…)", node.Name)
 	}
 	return "ins_" + suffix, nil
+}
+
+// IsInstanceID checks Compute's ins_ identifiers, including in autoscaling group responses.
+func IsInstanceID(id string) bool {
+	suffix, ok := strings.CutPrefix(id, "ins_")
+	return ok && validSuffix(suffix)
 }
 
 func validSuffix(s string) bool {
@@ -101,8 +110,9 @@ func Addresses(ctx context.Context, c *ezghclient.Clients, cfg config.Config, in
 // the project itself doesn't answer (a wrong or deleted project in cloud.json would otherwise
 // delete every Node).
 func (c *Cloud) InstanceExists(ctx context.Context, node *corev1.Node) (bool, error) {
-	inst, cfg, err := c.instance(ctx, node)
+	i, err := c.instance(ctx, node)
 	if ezghclient.IsNotFound(err) {
+		cfg := i.cfg
 		if _, perr := c.Clients.Compute.ListInstances(ctx, cfg.Org, cfg.Project, computeapi.InstanceFilter{}, 1, ""); perr != nil {
 			return false, c.report(node, fmt.Errorf("instance not found, and project %s doesn't answer either: %w", cfg.Project, perr))
 		}
@@ -111,28 +121,46 @@ func (c *Cloud) InstanceExists(ctx context.Context, node *corev1.Node) (bool, er
 	if err != nil {
 		return false, err
 	}
-	return inst.Status != "terminated", nil
+	// Only k8sagent can retire the Node, including through a lost Lease,
+	// an unready kubelet and the completed Pod's log retention window.
+	return i.sandbox != nil || i.compute.Status != "terminated", nil
 }
 
 // InstanceShutdown is true while the instance is stopping, stopped or failed (a failed one is
 // down, but only terminated or a 404 removes the Node).
 func (c *Cloud) InstanceShutdown(ctx context.Context, node *corev1.Node) (bool, error) {
-	inst, _, err := c.instance(ctx, node)
+	i, err := c.instance(ctx, node)
 	if ezghclient.IsNotFound(err) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return inst.Status == "stopping" || inst.Status == "stopped" || inst.Status == "failed", nil
+	if i.sandbox != nil {
+		return false, nil
+	}
+	return i.compute.Status == "stopping" || i.compute.Status == "stopped" || i.compute.Status == "failed", nil
 }
 
 // InstanceMetadata is what the cloud-node controller initializes node with.
 func (c *Cloud) InstanceMetadata(ctx context.Context, node *corev1.Node) (*cloudprovider.InstanceMetadata, error) {
-	inst, cfg, err := c.instance(ctx, node)
+	i, err := c.instance(ctx, node)
 	if err != nil {
 		return nil, err
 	}
+	if b := i.sandbox; b != nil {
+		return &cloudprovider.InstanceMetadata{
+			ProviderID: node.Spec.ProviderID,
+			Region:     i.cfg.Region,
+			NodeAddresses: []corev1.NodeAddress{
+				{Type: corev1.NodeInternalIP, Address: b.NodeIPv4},
+				{Type: corev1.NodeInternalIP, Address: b.NodeIPv6},
+				{Type: corev1.NodeHostName, Address: node.Name},
+			},
+			AdditionalLabels: map[string]string{MaxVolumesLabel: "1"},
+		}, nil
+	}
+	inst, cfg := i.compute, i.cfg
 	addrs, err := Addresses(ctx, c.Clients, cfg, inst)
 	if err != nil {
 		return nil, c.report(node, err)
@@ -150,17 +178,28 @@ func (c *Cloud) InstanceMetadata(ctx context.Context, node *corev1.Node) (*cloud
 	}, nil
 }
 
-func (c *Cloud) instance(ctx context.Context, node *corev1.Node) (*computeapi.Instance, config.Config, error) {
+// A successful lookup has exactly one backing resource.
+type instance struct {
+	cfg     config.Config
+	compute *computeapi.Instance
+	sandbox *SandboxBinding
+}
+
+func (c *Cloud) instance(ctx context.Context, node *corev1.Node) (instance, error) {
 	cfg, err := config.Load(c.ConfigPath)
 	if err != nil {
-		return nil, cfg, err
+		return instance{}, err
+	}
+	b, err := SandboxReservation(node, cfg.Region)
+	if err != nil || b != nil {
+		return instance{cfg: cfg, sandbox: b}, err
 	}
 	id, err := InstanceID(node)
 	if err != nil {
-		return nil, cfg, err
+		return instance{}, err
 	}
 	inst, err := GetInstance(ctx, c.Clients, cfg, id)
-	return inst, cfg, c.report(node, err)
+	return instance{cfg: cfg, compute: inst}, c.report(node, err)
 }
 
 // report puts a permission refusal on the Node as an event, naming the missing action.
