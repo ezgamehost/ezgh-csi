@@ -168,7 +168,7 @@ func registered(reg *storagev1.CSINode, n *corev1.Node, sandbox string) bool {
 		return false
 	}
 	d := reg.Spec.Drivers[0]
-	if d.Name != Driver || d.NodeID != sandbox || d.Allocatable == nil || ptr.Deref(d.Allocatable.Count, 0) != 1 {
+	if d.Name != Driver || d.NodeID != sandbox || len(d.TopologyKeys) != 0 || d.Allocatable == nil || ptr.Deref(d.Allocatable.Count, 0) != 1 {
 		return false
 	}
 	for _, ref := range reg.OwnerReferences {
@@ -228,6 +228,15 @@ func (c *Controller) replicaClaim(ctx context.Context, pod *corev1.Pod) (*corev1
 		claim.Spec.VolumeName != "pvc-"+string(claim.UID) || !supportedClaim(&claim.Spec) ||
 		claim.Spec.Resources.Requests.Storage().Value() < tmpl.Spec.Resources.Requests.Storage().Value() {
 		return nil, status.Error(codes.FailedPrecondition, "StatefulSet claim is not bound to its dynamically provisioned PV")
+	}
+	// Retain normally has no owner reference. With explicit deletion
+	// policies the StatefulSet controller must first reconcile obsolete
+	// references from an earlier Pod or a previously deleted set.
+	for _, ref := range claim.OwnerReferences {
+		if (ref.Kind == "StatefulSet" && (ref.UID != set.UID || ref.Name != set.Name)) ||
+			(ref.Kind == "Pod" && (ref.UID != pod.UID || ref.Name != pod.Name)) {
+			return nil, status.Error(codes.FailedPrecondition, "StatefulSet claim has a stale retention owner")
+		}
 	}
 	return claim, nil
 }

@@ -176,3 +176,14 @@ func realPath(t *testing.T, p string) string {
 	}
 	return r
 }
+
+func TestComputeExpansionAcceptsNoopResize(t *testing.T) {
+	for _, resized := range []bool{false, true} {
+		if out, err := computeExpansionResult(resized, nil); err != nil || out == nil {
+			t.Fatalf("resized=%t: %v %v", resized, out, err)
+		}
+	}
+	if out, err := computeExpansionResult(false, os.ErrInvalid); code(err) != codes.Internal || out != nil {
+		t.Fatalf("failed resize: %v %v", out, err)
+	}
+}

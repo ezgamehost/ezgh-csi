@@ -52,6 +52,12 @@ func NewSandboxNode(ctx context.Context, id string) (*SandboxNode, error) {
 	}, nil
 }
 
+func runTool(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	return cmd.Output()
+}
+
 func syncStage(path string) error {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_DIRECTORY, 0)
 	if err != nil {

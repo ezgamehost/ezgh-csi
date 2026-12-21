@@ -199,7 +199,13 @@ func (n *Node) NodeExpandVolume(_ context.Context, req *csi.NodeExpandVolumeRequ
 	if err != nil {
 		return nil, err
 	}
-	if _, err := mount.NewResizeFs(n.Mounter.Exec).Resize(dev, req.GetVolumePath()); err != nil {
+	return computeExpansionResult(mount.NewResizeFs(n.Mounter.Exec).Resize(dev, req.GetVolumePath()))
+}
+
+// mount-utils reports whether it actually resized a filesystem. A no-op
+// (for example, a fresh filesystem already at capacity) is also success.
+func computeExpansionResult(_ bool, err error) (*csi.NodeExpandVolumeResponse, error) {
+	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 	return &csi.NodeExpandVolumeResponse{}, nil

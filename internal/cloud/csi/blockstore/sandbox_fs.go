@@ -21,12 +21,6 @@ type sandboxFS struct {
 	run        func(context.Context, string, ...string) ([]byte, error)
 }
 
-func runTool(ctx context.Context, name string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
-	return cmd.Output()
-}
-
 func (f sandboxFS) checkDevice(ctx context.Context, expected int64) error {
 	out, err := f.run(ctx, "blockdev", "--getsize64", f.dev)
 	if err != nil || strings.TrimSpace(string(out)) != strconv.FormatInt(expected, 10) {

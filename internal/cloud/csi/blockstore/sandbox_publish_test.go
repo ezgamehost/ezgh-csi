@@ -99,6 +99,7 @@ func (x *publishFixture) controller(t *testing.T) (*Controller, *fakeEZGH) {
 
 func TestSandboxPublishChecksLiveBindingAndBroker(t *testing.T) {
 	x := newPublishFixture()
+	x.pvc.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "StatefulSet", Name: x.set.Name, UID: x.set.UID}}
 	c, f := x.controller(t)
 	c.Sandbox = testBroker(t, func(w http.ResponseWriter, in brokerRequest) {
 		want := brokerRequest{Verb: "publish", NodeUID: nodeUID, PodUID: podUID, PVCUID: pvcUID, PVCName: pvcName, PVUID: pvUID, PVName: pvName,
@@ -131,11 +132,18 @@ func TestSandboxPublishChecksLiveBindingAndBroker(t *testing.T) {
 
 func TestSandboxRejectsSubstitutionBeforePublish(t *testing.T) {
 	for name, change := range map[string]func(*publishFixture){
-		"provider":           func(x *publishFixture) { x.node.Spec.ProviderID = "ezgh://us-west-1/ins_abcdefghijkl" },
-		"unprotected":        func(x *publishFixture) { x.node.Labels = nil },
-		"missing attempt":    func(x *publishFixture) { delete(x.node.Annotations, "kubernetes.ezghcloud.com/sandbox-attempt") },
-		"retiring Node":      func(x *publishFixture) { x.node.DeletionTimestamp = ptr.To(metav1.Now()) },
-		"CSINode reuse":      func(x *publishFixture) { x.reg.OwnerReferences[0].UID = pvUID },
+		"provider":                func(x *publishFixture) { x.node.Spec.ProviderID = "ezgh://us-west-1/ins_abcdefghijkl" },
+		"unprotected":             func(x *publishFixture) { x.node.Labels = nil },
+		"missing attempt":         func(x *publishFixture) { delete(x.node.Annotations, "kubernetes.ezghcloud.com/sandbox-attempt") },
+		"retiring Node":           func(x *publishFixture) { x.node.DeletionTimestamp = ptr.To(metav1.Now()) },
+		"CSINode reuse":           func(x *publishFixture) { x.reg.OwnerReferences[0].UID = pvUID },
+		"unexpected CSI topology": func(x *publishFixture) { x.reg.Spec.Drivers[0].TopologyKeys = []string{"unverified"} },
+		"stale StatefulSet claim owner": func(x *publishFixture) {
+			x.pvc.OwnerReferences = []metav1.OwnerReference{{Kind: "StatefulSet", Name: x.set.Name, UID: pvUID}}
+		},
+		"stale Pod claim owner": func(x *publishFixture) {
+			x.pvc.OwnerReferences = []metav1.OwnerReference{{Kind: "Pod", Name: x.pod.Name, UID: pvUID}}
+		},
 		"CSI limit":          func(x *publishFixture) { x.reg.Spec.Drivers[0].Allocatable = nil },
 		"wrong Pod UID":      func(x *publishFixture) { x.pod.UID = pvUID },
 		"wrong assignment":   func(x *publishFixture) { x.pod.Spec.NodeName = "another" },
