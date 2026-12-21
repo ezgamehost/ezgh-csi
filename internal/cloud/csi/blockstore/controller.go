@@ -27,7 +27,9 @@ type Controller struct {
 	csi.UnimplementedControllerServer
 	Blockstore *blockstoreapi.Client
 	Compute    *computeapi.Client
-	// Nodes reads Node objects live, through the ezgh:cloud kubeconfig. Nothing is cached.
+	// Sandbox routes managed workers to this VM's k8sagent. Compute and Files never use it.
+	Sandbox *SandboxBroker
+	// Nodes reads live scheduling and volume objects through the ezgh:cloud kubeconfig.
 	Nodes kubernetes.Interface
 	// Config reads cloud.json on each call.
 	Config func() (config.Config, error)
@@ -146,12 +148,12 @@ func (c *Controller) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequ
 		return nil, err
 	}
 	body.VolumeType, body.SizeBytes = typ, strconv.FormatInt(size, 10)
-	v, err := c.createVolume(ctx, cfg, req.GetName(), body)
+	v, err := c.provisionVolume(ctx, cfg, req, body)
 	if err != nil {
 		return nil, err
 	}
 	return &csi.CreateVolumeResponse{Volume: &csi.Volume{
-		VolumeId: v.Slug, CapacityBytes: bytes(v.SizeBytes), ContentSource: req.GetVolumeContentSource(),
+		VolumeId: v.Slug, CapacityBytes: sizeBytes(v.SizeBytes), ContentSource: req.GetVolumeContentSource(),
 	}}, nil
 }
 
@@ -214,7 +216,7 @@ func sizeFor(r *csi.CapacityRange, minBytes int64, minGiB, maxGiB int) (int64, e
 	return n * gib, nil
 }
 
-func bytes(s string) int64 {
+func sizeBytes(s string) int64 {
 	n, _ := strconv.ParseInt(s, 10, 64)
 	return n
 }
@@ -259,7 +261,7 @@ func (c *Controller) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequ
 	}
 	// Only this cluster's volume: a PV copied into another cluster of the project (a restored
 	// backup) must not delete the first cluster's data.
-	v, err := c.Blockstore.GetVolume(ctx, cfg.Org, cfg.Project, req.GetVolumeId())
+	v, err := c.volume(ctx, cfg, req.GetVolumeId())
 	if ezghclient.IsNotFound(err) {
 		return &csi.DeleteVolumeResponse{}, nil
 	}
@@ -269,6 +271,9 @@ func (c *Controller) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequ
 	if !cloudcsi.Owned(cfg, v.Tags) {
 		return &csi.DeleteVolumeResponse{}, nil
 	}
+	if v.SandboxAttachment != nil {
+		return nil, status.Error(codes.FailedPrecondition, "detach the Sandbox volume before deletion")
+	}
 	if _, err := c.Blockstore.DeleteVolume(ctx, cfg.Org, cfg.Project, req.GetVolumeId()); err != nil && !ezghclient.IsNotFound(err) {
 		return nil, cloudcsi.APIStatus(err, map[string]codes.Code{"volume_in_use": codes.FailedPrecondition})
 	}
@@ -277,6 +282,9 @@ func (c *Controller) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequ
 
 func (c *Controller) ControllerPublishVolume(ctx context.Context, req *csi.ControllerPublishVolumeRequest) (*csi.ControllerPublishVolumeResponse, error) {
 	vol, node := req.GetVolumeId(), req.GetNodeId()
+	if strings.HasPrefix(node, "sbx_") {
+		return c.publishSandbox(ctx, req)
+	}
 	if !strings.HasPrefix(vol, "vol_") || !strings.HasPrefix(node, "ins_") {
 		return nil, status.Errorf(codes.NotFound, "volume %q or node %q doesn't exist", vol, node)
 	}
@@ -304,8 +312,22 @@ func (c *Controller) ControllerPublishVolume(ctx context.Context, req *csi.Contr
 
 func (c *Controller) ControllerUnpublishVolume(ctx context.Context, req *csi.ControllerUnpublishVolumeRequest) (*csi.ControllerUnpublishVolumeResponse, error) {
 	vol, node := req.GetVolumeId(), req.GetNodeId()
-	if !strings.HasPrefix(vol, "vol_") || !strings.HasPrefix(node, "ins_") {
+	if strings.HasPrefix(node, "sbx_") {
+		if !sandboxID(node) || !volumeID(vol) {
+			return nil, status.Error(codes.InvalidArgument, "invalid Sandbox volume or node ID")
+		}
+		if _, err := c.Sandbox.call(ctx, brokerRequest{Verb: "unpublish", SandboxID: node, Volume: vol}); err != nil {
+			return nil, err
+		}
 		return &csi.ControllerUnpublishVolumeResponse{}, nil
+	}
+	if !strings.HasPrefix(vol, "vol_") {
+		return &csi.ControllerUnpublishVolumeResponse{}, nil
+	}
+	if !strings.HasPrefix(node, "ins_") {
+		// Never use the volume's current owner to guess which attempt a
+		// callback without a target was meant to retire.
+		return nil, status.Error(codes.FailedPrecondition, "an exact Node ID is required to confirm volume release")
 	}
 	cfg, err := c.config()
 	if err != nil {
@@ -400,19 +422,21 @@ func (c *Controller) ControllerExpandVolume(ctx context.Context, req *csi.Contro
 	if err != nil {
 		return nil, err
 	}
-	v, err := c.Blockstore.GetVolume(ctx, cfg.Org, cfg.Project, vol)
+	current, err := c.volume(ctx, cfg, vol)
 	if err != nil {
 		return nil, cloudcsi.APIStatus(err, nil)
 	}
-	if bytes(v.SizeBytes) < want && v.Modification == nil {
+	if sizeBytes(current.SizeBytes) < want && current.SandboxAttachment != nil {
+		return nil, status.Error(codes.FailedPrecondition, "detach the Sandbox volume before increasing its size")
+	}
+	if sizeBytes(current.SizeBytes) < want && current.Modification == nil {
 		if _, err := c.Blockstore.ModifyVolume(ctx, cfg.Org, cfg.Project, vol, blockstoreapi.VolumeModify{SizeBytes: strconv.FormatInt(want, 10)}); err != nil {
-			return nil, cloudcsi.APIStatus(err, nil)
+			return nil, cloudcsi.APIStatus(err, map[string]codes.Code{"volume_in_use": codes.FailedPrecondition})
 		}
 	}
-	// Online: the guest sees the larger disk once the growth applies; the node then grows the
-	// file system.
-	v, err = c.waitVolume(ctx, cfg, vol, attachWait, func(v *blockstoreapi.Volume) bool {
-		return v.Modification == nil && bytes(v.SizeBytes) >= want
+	// Compute grows online. A Sandbox discovers the new capacity on its next attachment.
+	v, err := c.waitVolume(ctx, cfg, vol, attachWait, func(v *blockstoreapi.Volume) bool {
+		return v.Modification == nil && sizeBytes(v.SizeBytes) >= want
 	})
 	if err != nil {
 		return nil, err
@@ -421,7 +445,7 @@ func (c *Controller) ControllerExpandVolume(ctx context.Context, req *csi.Contro
 		return nil, status.Errorf(codes.FailedPrecondition, "volume %s failed", vol)
 	}
 	return &csi.ControllerExpandVolumeResponse{
-		CapacityBytes: bytes(v.SizeBytes), NodeExpansionRequired: req.GetVolumeCapability().GetBlock() == nil,
+		CapacityBytes: sizeBytes(v.SizeBytes), NodeExpansionRequired: req.GetVolumeCapability().GetBlock() == nil,
 	}, nil
 }
 
@@ -461,7 +485,7 @@ func (c *Controller) CreateSnapshot(ctx context.Context, req *csi.CreateSnapshot
 	}
 	created, _ := time.Parse(time.RFC3339Nano, s.CreatedAt)
 	return &csi.CreateSnapshotResponse{Snapshot: &csi.Snapshot{
-		SnapshotId: s.Slug, SourceVolumeId: s.Volume, SizeBytes: bytes(s.VolumeSizeBytes),
+		SnapshotId: s.Slug, SourceVolumeId: s.Volume, SizeBytes: sizeBytes(s.VolumeSizeBytes),
 		CreationTime: timestamppb.New(created), ReadyToUse: s.Status == "available",
 	}}, nil
 }

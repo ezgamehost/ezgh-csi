@@ -119,7 +119,8 @@ func (f *fakeEZGH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.failNext--
 			st = "failed"
 		}
-		v := map[string]any{"slug": id, "status": st, "sizeBytes": body["sizeBytes"], "volumeType": body["volumeType"], "key": r.Header.Get("Idempotency-Key")}
+		v := map[string]any{"slug": id, "status": st, "sizeBytes": body["sizeBytes"], "volumeType": body["volumeType"], "key": r.Header.Get("Idempotency-Key"),
+			"source": body["source"], "region": "us-west-1", "tags": body["tags"]}
 		f.volumes[id] = v
 		writeJSON(w, 202, op("CreateVolume", map[string]any{"volume": v}))
 	case len(parts) == 2 && parts[0] == "volumes":

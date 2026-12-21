@@ -44,5 +44,9 @@ func runCSIBlockstore([]string) error {
 	return csi.ServeUnix(log, BlockstoreSocket, blockstore.Identity{}, &blockstore.Controller{
 		Blockstore: clients.Blockstore, Compute: clients.Compute, Nodes: nodes,
 		Config: func() (config.Config, error) { return config.Load(cfgPath) },
+		Sandbox: &blockstore.SandboxBroker{
+			Socket:      os.Getenv("EZGH_SANDBOX_CSI_SOCKET"),
+			EnabledFile: os.Getenv("EZGH_SANDBOX_CSI_ENABLED_FILE"),
+		},
 	})
 }
