@@ -4,24 +4,26 @@
 [EZGH Kubernetes](https://docs.ezghcloud.com), backed by EZGH Block Storage and EZGH Files.
 
 EZGH Kubernetes installs and upgrades these drivers as the `blockstore-csi` and `files-csi`
-add-ons. This repository holds their source code; you don't need to deploy them yourself.
+add-ons. This repository holds their source code. Managed clusters install a pinned release.
 
 ## Drivers
 
 | Driver | Backed by | Capabilities |
 | --- | --- | --- |
-| `blockstore.csi.ezghcloud.com` | EZGH Block Storage | Dynamic provisioning, live attach and detach, online expansion, snapshots and restore (`ReadWriteOnce`) |
+| `blockstore.csi.ezghcloud.com` | EZGH Block Storage | Dynamic provisioning, attach and detach, online expansion on Compute, snapshots and restore (`ReadWriteOnce`) |
 | `files.csi.ezghcloud.com` | EZGH Files | Shared file systems over NFS 4.1 with optional TLS, an access point per dynamically provisioned volume, or static volumes on an existing file system (`ReadWriteMany`) |
 
-The drivers only modify or delete volumes and access points tagged as belonging to their own
-cluster.
+The drivers check cluster ownership before reclaim. The Sandbox Block Storage path also
+requires a durable record of the CSI create and a grant for the specific worker attempt.
+Its release and platform prerequisites are in [Sandbox storage](docs/sandbox-storage.md).
 
 ## Components
 
 | Binary | Runs on | Purpose |
 | --- | --- | --- |
-| `ezgh-csi-node` | Every node, as a DaemonSet | Node plugin: formats, mounts, unmounts and grows volumes |
-| `ezgh-csi-controller` | The cluster's control plane | Controller plugin: creates, attaches, expands, snapshots and deletes volumes through the EZGH APIs, called by the standard CSI sidecars |
+| `ezgh-csi-node blockstore` or `files` | Compute workers, as a DaemonSet | Formats, mounts, unmounts and grows volumes as supported by the driver |
+| `ezgh-csi-node blockstore-sandbox` | Eligible managed Sandbox guests, started by the worker supervisor | Stages one ext4 RWO disk, grows it offline, and bind-mounts it for kubelet |
+| `ezgh-csi-controller` | The cluster's control plane | Handles the standard CSI sidecars’ requests for provisioning, attachment, expansion, snapshots and deletion |
 
 The controller acts as the cluster's Bot with short-lived credentials from the control plane's
 local agent. It reads its configuration from `/etc/ezgh/cloud.json` and
@@ -53,6 +55,8 @@ docker build .
 | Logging | `scripts/check-logging.sh` |
 
 Continuous integration runs these and builds the image on every pull request and push to `main`.
+On Linux, the test suite also exercises a real private QEMU NBD export and offline ext4 expansion
+when the [required tools](docs/sandbox-storage.md#local-checks) are available.
 
 ## Releases
 

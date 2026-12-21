@@ -1,8 +1,9 @@
 // Command ezgh-csi-node is the CSI node plugin of EZGH's drivers, one subcommand per driver, run
-// by the add-on's DaemonSet on every node beside node-driver-registrar.
+// beside node-driver-registrar by the add-on DaemonSet or the managed Sandbox guest supervisor.
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -19,9 +20,9 @@ import (
 )
 
 func main() {
-	run := map[string]func() error{"blockstore": runBlockstore, "files": runFiles}
+	run := map[string]func() error{"blockstore": runBlockstore, "blockstore-sandbox": runSandbox, "files": runFiles}
 	if len(os.Args) != 2 || run[os.Args[1]] == nil {
-		fmt.Fprintln(os.Stderr, "usage: ezgh-csi-node blockstore|files")
+		fmt.Fprintln(os.Stderr, "usage: ezgh-csi-node blockstore|blockstore-sandbox|files")
 		os.Exit(2)
 	}
 	if err := run[os.Args[1]](); err != nil {
@@ -47,6 +48,19 @@ func runBlockstore() error {
 		Mounter:  mount.NewSafeFormatAndMount(mount.New(""), exec.New()),
 		DevDir:   "/dev/disk/by-id",
 	})
+}
+
+// runSandbox is started only in a one-Pod guest, before kubelet. It gets
+// the verified identity from the supervisor, never a service account token.
+func runSandbox() error {
+	log := logging.New(os.Stdout, "ezgh-csi-node-blockstore-sandbox", os.Getenv("APP_ENV") == "local")
+	klog.SetSlogLogger(log)
+	node, err := blockstore.NewSandboxNode(context.Background(), os.Getenv("EZGH_SANDBOX_ID"))
+	if err != nil {
+		return err
+	}
+	defer node.Close()
+	return csi.ServeUnix(log, "/var/lib/kubelet/plugins/"+blockstore.Driver+"/csi.sock", blockstore.Identity{Offline: true}, node)
 }
 
 // runFiles needs no Kubernetes API: the controller hands each mount its mount target.

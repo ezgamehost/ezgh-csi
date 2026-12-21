@@ -1,6 +1,6 @@
 // Package blockstore is the CSI driver blockstore.csi.ezghcloud.com: EZGH Block Storage volumes
 // as PersistentVolumes. The controller runs on the control-plane VMs as the cluster's Bot; the
-// node plugin runs on every node in the blockstore-csi add-on.
+// node plugin runs in the blockstore-csi add-on and on storage-capable Sandbox guests.
 package blockstore
 
 import (
@@ -14,21 +14,26 @@ import (
 const Driver = "blockstore.csi.ezghcloud.com"
 
 // Version is the driver's version, the add-on bundle's.
-const Version = "0.1.0"
+const Version = "0.2.0"
 
-// Identity is the CSI Identity service, the same on the controller and the node.
+// Identity is the CSI Identity service. Compute supports online growth.
 type Identity struct {
 	csi.UnimplementedIdentityServer
+	Offline bool // Sandbox guest expansion requires a new, detached publication.
 }
 
 func (Identity) GetPluginInfo(context.Context, *csi.GetPluginInfoRequest) (*csi.GetPluginInfoResponse, error) {
 	return &csi.GetPluginInfoResponse{Name: Driver, VendorVersion: Version}, nil
 }
 
-func (Identity) GetPluginCapabilities(context.Context, *csi.GetPluginCapabilitiesRequest) (*csi.GetPluginCapabilitiesResponse, error) {
+func (i Identity) GetPluginCapabilities(context.Context, *csi.GetPluginCapabilitiesRequest) (*csi.GetPluginCapabilitiesResponse, error) {
+	expansion := csi.PluginCapability_VolumeExpansion_ONLINE
+	if i.Offline {
+		expansion = csi.PluginCapability_VolumeExpansion_OFFLINE
+	}
 	return &csi.GetPluginCapabilitiesResponse{Capabilities: []*csi.PluginCapability{
 		{Type: &csi.PluginCapability_Service_{Service: &csi.PluginCapability_Service{Type: csi.PluginCapability_Service_CONTROLLER_SERVICE}}},
-		{Type: &csi.PluginCapability_VolumeExpansion_{VolumeExpansion: &csi.PluginCapability_VolumeExpansion{Type: csi.PluginCapability_VolumeExpansion_ONLINE}}},
+		{Type: &csi.PluginCapability_VolumeExpansion_{VolumeExpansion: &csi.PluginCapability_VolumeExpansion{Type: expansion}}},
 	}}, nil
 }
 
