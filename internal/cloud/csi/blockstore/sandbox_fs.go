@@ -103,6 +103,14 @@ func (f sandboxFS) consumeFormat() (bool, error) {
 // Growth is completed before any bind mount, including on kubelets which
 // ask NodeExpandVolume only after publishing the volume.
 func (f sandboxFS) prepare(ctx context.Context, size int64, format bool) error {
+	if err := ctx.Err(); err != nil {
+		return status.FromContextError(err).Err()
+	}
+	// Once first use is spent, let filesystem changes finish under the
+	// staging lock. An RPC timeout must not interrupt mkfs, a repair or
+	// resize2fs. The caller checks cancellation before mounting and keeps
+	// the export mapped until all filesystem tools have exited.
+	ctx = context.WithoutCancel(ctx)
 	if format {
 		var err error
 		format, err = f.consumeFormat()

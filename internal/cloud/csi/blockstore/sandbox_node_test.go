@@ -99,6 +99,43 @@ func guest(t *testing.T) guestFixture {
 	}
 }
 
+func TestSandboxOfflineGrowthOutlivesStageDeadline(t *testing.T) {
+	g := guest(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	run := g.node.fs.run
+	resized := false
+	g.node.fs.run = func(op context.Context, tool string, args ...string) ([]byte, error) {
+		switch tool {
+		case "dumpe2fs":
+			if !resized {
+				return []byte("Block count: 131072\nBlock size: 4096\n"), nil
+			}
+		case "e2fsck":
+			if !resized {
+				if args[0] != "-pf" {
+					t.Fatal("missing offline preflight")
+				}
+				cancel()
+				return nil, op.Err()
+			}
+		case "resize2fs":
+			if op.Err() != nil || resized {
+				t.Fatal("offline resize cancelled or repeated")
+			}
+			resized = true
+			return nil, nil
+		}
+		return run(op, tool, args...)
+	}
+	if _, err := g.node.NodeStageVolume(ctx, g.stage); err == nil || !resized || g.disk.Ready(g.disk.active) {
+		t.Fatal("expected completed resize and cancelled mount", err)
+	}
+	if _, err := g.node.NodeStageVolume(t.Context(), g.stage); err != nil {
+		t.Fatalf("retry after timed-out stage: %v", err)
+	}
+}
+
 func TestSandboxGuestLifecycle(t *testing.T) {
 	ctx := t.Context()
 	g := guest(t)

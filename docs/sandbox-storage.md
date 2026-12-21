@@ -65,7 +65,9 @@ key, exporter path, cloud credential or Kubernetes client enters the guest plugi
 Staging checks the mapped size and independent disk signatures. A new, empty volume
 needs positive first-use authorization for this generation. The guest spends this
 permission before probing and never retries formatting after an ambiguous failure.
-Existing ext4 volumes are checked and grown offline before mount. NodeExpandVolume
+Existing ext4 volumes are checked and grown offline before mount. If a staging
+request expires during a filesystem change, the driver keeps the export and lock
+until the tools finish. A retry can then mount the verified filesystem. NodeExpandVolume
 verifies the completed size. A larger request while attached is rejected. Unstage
 requires all Pod binds gone, syncs the filesystem, unmounts, flushes the device, and
 disconnects only the recorded backend. Local disconnect never substitutes for a

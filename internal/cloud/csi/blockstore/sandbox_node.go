@@ -57,7 +57,9 @@ func guestCapability(vc *csi.VolumeCapability) bool {
 }
 
 func (n *SandboxNode) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
-	n.mu.Lock()
+	if !n.mu.TryLock() {
+		return nil, status.Error(codes.Aborted, "a Sandbox volume operation is still in progress")
+	}
 	defer n.mu.Unlock()
 	g, err := n.grant(req.GetVolumeId(), req.GetPublishContext())
 	if err != nil {
