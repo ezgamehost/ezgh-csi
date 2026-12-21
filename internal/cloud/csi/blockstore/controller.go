@@ -261,8 +261,15 @@ func (c *Controller) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequ
 	}
 	// Only this cluster's volume: a PV copied into another cluster of the project (a restored
 	// backup) must not delete the first cluster's data.
-	v, err := c.volume(ctx, cfg, req.GetVolumeId())
+	id := req.GetVolumeId()
+	v, err := c.volume(ctx, cfg, id)
+	// Cleanup remains available after admissions close. Only the authenticated
+	// regional owner knows whether this volume ever had a provisioning receipt.
+	brokered := c.Sandbox != nil && (c.Sandbox.Socket != "" || c.Sandbox.EnabledFile != "") && volumeID(id)
 	if ezghclient.IsNotFound(err) {
+		if brokered {
+			return c.reclaim(ctx, cfg, id, true)
+		}
 		return &csi.DeleteVolumeResponse{}, nil
 	}
 	if err != nil {
@@ -274,7 +281,13 @@ func (c *Controller) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequ
 	if v.SandboxAttachment != nil {
 		return nil, status.Error(codes.FailedPrecondition, "detach the Sandbox volume before deletion")
 	}
-	if _, err := c.Blockstore.DeleteVolume(ctx, cfg.Org, cfg.Project, req.GetVolumeId()); err != nil && !ezghclient.IsNotFound(err) {
+	if brokered {
+		if v.Slug != id || v.Attachment != nil || v.Status == "in-use" || v.DeletionProtection {
+			return nil, status.Error(codes.FailedPrecondition, "the volume cannot be reclaimed")
+		}
+		return c.reclaim(ctx, cfg, id, false)
+	}
+	if _, err := c.Blockstore.DeleteVolume(ctx, cfg.Org, cfg.Project, id); err != nil && !ezghclient.IsNotFound(err) {
 		return nil, cloudcsi.APIStatus(err, map[string]codes.Code{"volume_in_use": codes.FailedPrecondition})
 	}
 	return &csi.DeleteVolumeResponse{}, nil

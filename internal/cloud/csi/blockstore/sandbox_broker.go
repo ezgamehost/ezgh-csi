@@ -47,9 +47,25 @@ type brokerResult struct {
 	SandboxID  string  `json:"sandboxId"`
 	Generation int64   `json:"generation"`
 	Format     bool    `json:"format"`
-	Closed     bool    `json:"closed"`
+	Closed     *bool   `json:"closed"`
 	Error      string  `json:"error"`
 	Status     int     `json:"status"`
+}
+
+func (r *brokerResult) closed() bool { return r.Closed != nil && *r.Closed }
+
+func (r *brokerResult) matchesVolume(in brokerRequest) bool {
+	if r.Volume == nil || (*r.Volume != "" && !volumeID(*r.Volume)) {
+		return false
+	}
+	switch in.Verb {
+	case "lookup":
+		return !r.closed()
+	case "replay":
+		return *r.Volume == in.Volume || (*r.Volume == "" && !r.closed())
+	default:
+		return *r.Volume == in.Volume
+	}
 }
 
 func (b *SandboxBroker) enabled() (bool, error) {
@@ -158,16 +174,18 @@ func (b *SandboxBroker) call(ctx context.Context, in brokerRequest) (*brokerResu
 	const limit = 4096
 	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	var out brokerResult
-	if err != nil || len(data) > limit || json.Unmarshal(data, &out) != nil || out.Volume == nil || out.Error != "" ||
-		(out.Status != 0 && out.Status != http.StatusOK) || (out.Closed && (in.Verb == "lookup" || in.Verb == "provision")) ||
-		out.SandboxID != in.SandboxID || (in.Verb != "lookup" && *out.Volume != in.Volume) ||
-		(*out.Volume != "" && !volumeID(*out.Volume)) {
+	if err != nil || len(data) > limit || json.Unmarshal(data, &out) != nil || out.Error != "" ||
+		(out.Status != 0 && out.Status != http.StatusOK) || (out.closed() && in.Verb == "provision") ||
+		out.SandboxID != in.SandboxID || !out.matchesVolume(in) {
 		return nil, status.Error(codes.Unavailable, "invalid Sandbox storage receipt")
 	}
-	if in.Verb == "publish" && (out.Generation < 1 || out.Closed) {
+	if in.Verb == "publish" && (out.Generation < 1 || out.closed()) {
 		return nil, status.Error(codes.FailedPrecondition, "no active Sandbox attachment generation")
 	}
-	if in.Verb == "unpublish" && !out.Closed {
+	if (in.Verb == "reclaim" || in.Verb == "replay") && out.Closed == nil {
+		return nil, status.Error(codes.Unavailable, "missing Sandbox reclaim disposition")
+	}
+	if (in.Verb == "unpublish" || in.Verb == "reclaimed") && !out.closed() {
 		return nil, status.Error(codes.Aborted, "waiting for confirmed Sandbox volume release")
 	}
 	return &out, nil
