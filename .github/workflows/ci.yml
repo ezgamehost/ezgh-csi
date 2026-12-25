@@ -1,9 +1,8 @@
 name: CI
 
 # Lint, builds and tests on every pull request and push to main; nothing here has a secret or pushes.
-# Two jobs, each running its checks as parallel steps over its own Go cache: the race detector
-# compiles every dependency again, so the jobs would share little. fresh.yml runs both without a
-# cache, twice a week.
+# Each job keeps its own Go cache from main (they compile the dependencies differently): unchanged
+# packages neither compile nor test again. fresh.yml runs it all without a cache, twice a week.
 on:
   push:
     branches: [main]
@@ -19,25 +18,19 @@ concurrency:
 
 jobs:
   lint:
-    name: Lint and builds
+    name: Lint
     runs-on: ubuntu-24.04
-    timeout-minutes: 15 # with no cache everything compiles from nothing
-    env:
-      # As the binaries ship, in every step: vet, staticcheck and the builds then share one compile.
-      CGO_ENABLED: 0
-      GOFLAGS: -trimpath
+    timeout-minutes: 10
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The runner's Go fetches go.mod's exact version as a module, which the cache below keeps;
+      # The runner's own Go fetches go.mod's exact version as a module, which the cache below keeps;
       # setup-go would download it in every job.
       - &toolchain
         name: Go version
         run: echo "GOTOOLCHAIN=go$(awk '$1 == "go" { print $2 }' go.mod)" >> "$GITHUB_ENV"
-      # The job's modules, builds, test and staticcheck results from the last run on main:
-      # unchanged packages neither compile nor test again.
       - &restore
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name != 'schedule'
@@ -48,21 +41,10 @@ jobs:
             ~/go/pkg/mod
           key: go-v1-${{ github.job }}-${{ github.run_id }}
           restore-keys: go-v1-${{ github.job }}-
-      # Go reuses a test result only if the files the test read keep their mtime, which a checkout
-      # resets: derive it from the content instead.
-      - &mtimes
-        name: content mtimes
-        run: |
-          git ls-files -sz | python3 -c '
-          import os, sys
-          for e in sys.stdin.buffer.read().split(b"\0")[:-1]:
-              meta, path = e.split(b"\t", 1)
-              t = int(meta.split()[1][:7], 16)
-              os.utime(path, (t, t), follow_symlinks=False)'
       - parallel:
           # service-template's pipeline vets and lints the vendored kit; here, what this repository
           # owns and the kit packages it builds on.
-          - name: vet, staticcheck
+          - name: go vet, staticcheck
             run: |
               mapfile -t packages < <(go list ./... | grep -v /internal/kit/)
               go vet "${packages[@]}"
@@ -72,40 +54,74 @@ jobs:
               unformatted=$("$(go env GOROOT)/bin/gofmt" -l .)
               [ -z "$unformatted" ] || { echo "not gofmt-ed:"; echo "$unformatted"; exit 1; }
               scripts/check-logging.sh
-          # Releases ship arm64 binaries too: they must keep building.
-          - name: linux/arm64 build
-            run: GOARCH=arm64 nice go build -o /dev/null ./cmd/...
-          # The image around a binary built here, as the Dockerfile's build stage builds it. fresh.yml
-          # runs that stage too.
-          - name: image (built, not pushed)
-            env:
-              BUILD_STAGE: ${{ github.event_name != 'schedule' && format('--build-context=build={0}/image', runner.temp) || '' }}
-            run: |
-              grep "^FROM .*/golang:${GOTOOLCHAIN#go}-alpine AS build$" Dockerfile || { echo "the Dockerfile builds with another Go than go.mod's"; exit 1; }
-              go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/image/out/ezgh-csi-node" ./cmd/ezgh-csi-node
-              docker build $BUILD_STAGE -t kubernetes/ezgh-csi-node:ci .
+      # The unpacked modules are enough.
+      - &shrink
+        name: drop module archives
+        run: find ~/go/pkg/mod/cache/download -name '*.zip' -delete
       - &save
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *cached
           key: go-v1-${{ github.job }}-${{ github.run_id }}
 
+  arm64:
+    # Releases ship arm64 binaries too: they must keep building.
+    name: linux/arm64 build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *toolchain
+      - *restore
+      - run: GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./cmd/...
+      - *shrink
+      - *save
+
   test:
     name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *toolchain
+      - *restore
+      # Go reuses a test result only if the files the test read keep their mtime, which a checkout
+      # resets: derive it from the content instead.
+      - name: content mtimes
+        run: |
+          git ls-files -sz | python3 -c '
+          import os, sys
+          for e in sys.stdin.buffer.read().split(b"\0")[:-1]:
+              meta, path = e.split(b"\t", 1)
+              t = int(meta.split()[1][:7], 16)
+              os.utime(path, (t, t), follow_symlinks=False)'
+      - name: go test -race
+        # service-template's pipeline owns the vendored kit's tests.
+        run: |
+          mapfile -t packages < <(go list ./... | grep -v -e /internal/kit/ -e /csi/blockstore)
+          go test -race "${packages[@]}"
+          # These run the runner's file system tools and qemu-nbd: never a cached result.
+          go test -race -count=1 ./internal/cloud/csi/blockstore/...
+      - *shrink
+      - *save
+
+  image:
+    name: Image (built, not pushed)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - *checkout
       - *toolchain
       - *restore
-      - *mtimes
-      - parallel:
-          - name: go test -race
-            # service-template's pipeline owns the vendored kit's tests.
-            run: |
-              mapfile -t packages < <(go list ./... | grep -v -e /internal/kit/ -e /csi/blockstore)
-              go test -v -race "${packages[@]}"
-          # These run the runner's file system tools and qemu-nbd: no cached results.
-          - name: go test -race (block storage)
-            run: go test -v -race -count=1 ./internal/cloud/csi/blockstore/...
+      # Built as in the Dockerfile's build stage, which this directory replaces below; without a
+      # cache (fresh.yml) that stage runs itself.
+      - name: go build
+        run: |
+          grep "^FROM .*/golang:${GOTOOLCHAIN#go}-alpine AS build$" Dockerfile || { echo "::error::the Dockerfile builds with another Go than go.mod's"; exit 1; }
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/image/out/ezgh-csi-node" ./cmd/ezgh-csi-node
+      - name: docker build
+        env:
+          BUILD_STAGE: ${{ github.event_name != 'schedule' && format('--build-context=build={0}/image', runner.temp) || '' }}
+        run: docker build $BUILD_STAGE -t kubernetes/ezgh-csi-node:ci .
+      - *shrink
       - *save
