@@ -39,7 +39,6 @@ jobs:
             ~/.cache/go-build
             ~/.cache/staticcheck
             ~/go/pkg/mod
-            ~/.cache/ci-image.tar
           key: go-v1-${{ github.job }}-${{ github.run_id }}
           restore-keys: go-v1-${{ github.job }}-
       - parallel:
@@ -112,6 +111,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - *checkout
+      # The image without our binaries, meanwhile: its packages take longer than the rest of the job.
+      - name: base image, packages
+        id: packages
+        background: true
+        run: sed '/^COPY --from=build /,$d' Dockerfile | docker build -f - .
       - *toolchain
       - *restore
       # Built as in the Dockerfile's build stage, which this directory replaces below; without a
@@ -120,16 +124,10 @@ jobs:
         run: |
           grep "^FROM .*/golang:${GOTOOLCHAIN#go}-alpine AS build$" Dockerfile || { echo "::error::the Dockerfile builds with another Go than go.mod's"; exit 1; }
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/image/out/ezgh-csi-node" ./cmd/ezgh-csi-node
+      - wait: packages
       - name: docker build
         env:
           BUILD_STAGE: ${{ github.event_name != 'schedule' && format('--build-context=build={0}/image', runner.temp) || '' }}
-        # The last image from main, with its cache metadata, spares the apt layer while the base image
-        # is the same: fresh.yml installs the packages again.
-        run: |
-          last=()
-          if [ -f ~/.cache/ci-image.tar ]; then docker load -i ~/.cache/ci-image.tar && last=(--cache-from kubernetes/ezgh-csi-node:ci); fi
-          docker build $BUILD_STAGE "${last[@]}" --build-arg BUILDKIT_INLINE_CACHE=1 -t kubernetes/ezgh-csi-node:ci .
-      - name: docker save
-        run: docker save kubernetes/ezgh-csi-node:ci -o ~/.cache/ci-image.tar
+        run: docker build $BUILD_STAGE -t kubernetes/ezgh-csi-node:ci .
       - *shrink
       - *save
