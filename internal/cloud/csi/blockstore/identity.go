@@ -14,7 +14,7 @@ import (
 const Driver = "blockstore.csi.ezghcloud.com"
 
 // Version is the driver's version, the add-on bundle's.
-const Version = "0.2.0"
+const Version = "0.2.1"
 
 // Identity is the CSI Identity service. Compute supports online growth.
 type Identity struct {

@@ -30,7 +30,7 @@ import (
 const Driver = "files.csi.ezghcloud.com"
 
 // Version is the driver's version, the add-on bundle's.
-const Version = "0.1.0"
+const Version = "0.2.1"
 
 // Identity is the CSI Identity service, the same on the controller and the node.
 type Identity struct {

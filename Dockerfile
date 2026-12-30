@@ -1,7 +1,7 @@
 # Build context: the repository root. The CSI node plugin of the blockstore-csi and files-csi
 # add-ons: it formats, mounts and grows file systems on the node, so it carries their tools.
 # Tagged releases push it to the kubernetes-addons Registry as kubernetes/ezgh-csi-node:<tag>.
-FROM mirror.gcr.io/library/golang:1.27.1-alpine AS build
+FROM mirror.gcr.io/library/golang:1.27.5-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
